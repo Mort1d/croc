@@ -369,8 +369,10 @@ type FileInfo struct {
 	// declined is set on the receiver when the user refuses to overwrite
 	// or resume the file, so nothing was written for it.
 	declined bool
-	// approved is set on the receiver when the user agrees to it.
-	approved bool
+	// replaceable is the local file that the receiver may write to without
+	// asking: croc's own unfinished file as croc left it, or the existing file
+	// that the user agreed to replace.
+	replaceable os.FileInfo
 	// skipReason is receiver-local; manifest indexes remain unchanged.
 	skipReason error
 
