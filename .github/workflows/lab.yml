@@ -48,7 +48,7 @@ jobs:
           - name: race, reconnect tests 20 times
             run: go test -race ./src/croc -count=20 -run 'ReconnectResumesWithoutAsking|ReplacedPartialFile|SecondDropBeforeOpen'
           - name: new tests on the previous commit, must fail
-            run: git checkout 1385697 -- src && git checkout HEAD -- src/croc/overwrite_test.go && go test ./src/croc -run 'ReplacedPartialFile|ReplacedFileAfterApproval'
+            run: git checkout 1385697 -- src && git checkout HEAD -- src/croc/overwrite_test.go && go test ./src/croc -run 'ReplacedPartialFile|ReplacedFileAfterApproval' -v
           - name: without tailcat
             run: CGO_ENABLED=0 go test -tags croc_no_tailcat ./src/croc ./src/cli ./src/sshshare ./src/tailcattransport
     steps:

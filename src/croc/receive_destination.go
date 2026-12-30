@@ -70,6 +70,9 @@ func (c *Client) openDestination(root *receivefs.Root, name string, mode os.File
 	return file, nil
 }
 
+// FAT rounds modification times to two seconds.
+const modTimeSlack = 2 * time.Second
+
 // openReceiveFile identifies the file that this attempt is still writing. It
 // returns nil if there is none, so a file that an earlier attempt left is not
 // taken for croc's again after the user replaced it.
@@ -89,15 +92,20 @@ func (c *Client) openReceiveFile() os.FileInfo {
 // Call this once the file is closed and nothing writes to it, because Windows
 // may update the modification time as late as that. opened identifies the file
 // croc wrote. If its name now belongs to another file, that one is not croc's.
+// Neither is a file that was modified after croc's last write: a lost
+// connection can go unnoticed for long while croc still has the file open.
 func (c *Client) rememberUnfinishedFile(index int, opened os.FileInfo) {
 	file := &c.FilesToTransfer[index]
 	file.replaceable = nil
+	c.receiveMutex.Lock()
+	lastWrite := c.lastReceiveWrite
+	c.receiveMutex.Unlock()
 	root, err := c.receiveFilesystem()
 	if err != nil {
 		return
 	}
 	current, err := root.Lstat(path.Join(file.FolderRemote, file.Name))
-	if err == nil && os.SameFile(opened, current) {
+	if err == nil && os.SameFile(opened, current) && !current.ModTime().After(lastWrite.Add(modTimeSlack)) {
 		file.replaceable = current
 	}
 }

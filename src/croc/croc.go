@@ -244,6 +244,7 @@ type Client struct {
 	CurrentFileChunkRanges []int64
 	CurrentFileChunkCount  int
 	CurrentFileIsClosed    bool
+	lastReceiveWrite       time.Time // guarded by receiveMutex
 	lastRequest            *fileRequest
 	LastFolder             string
 
@@ -370,7 +371,7 @@ type FileInfo struct {
 	// or resume the file, so nothing was written for it.
 	declined bool
 	// replaceable is the local file that the receiver may write to without
-	// asking: croc's own unfinished file as croc left it, or the existing file
+	// asking: the file croc wrote, as croc left it, or the existing file
 	// that the user agreed to replace.
 	replaceable os.FileInfo
 	// skipReason is receiver-local; manifest indexes remain unchanged.
@@ -3364,6 +3365,7 @@ func (c *Client) recipientInitializeFile() (err error) {
 		// does --stdout, which prints before the next verification.
 		c.CurrentFileChunkRanges = utils.MissingChunksFile(c.CurrentFile, offered.Size, models.TCP_BUFFER_SIZE/2)
 	}
+	c.lastReceiveWrite = time.Now()
 	return c.recordReceiveWrite(c.FilesToTransferCurrentNum, pathToFile, c.CurrentFile)
 }
 
@@ -3819,6 +3821,7 @@ func (c *Client) receiveData(i int, dataConn *comm.Comm, attempt *transferAttemp
 		}
 
 		c.receiveMutex.Lock()
+		c.lastReceiveWrite = time.Now()
 		if c.CurrentFileIsClosed || c.CurrentFile != receiveFile {
 			c.receiveMutex.Unlock()
 			return

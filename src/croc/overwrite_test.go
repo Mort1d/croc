@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -748,26 +749,37 @@ func TestReplacedPartialFileIsKeptAfterReconnect(t *testing.T) {
 	offered := FileInfo{Name: "big.iso", FolderRemote: ".", Size: 4096, Mode: 0o644}
 	for name, tc := range map[string]struct {
 		change    func(*testing.T, string) string
+		hanging   bool // croc hasn't noticed the disconnect yet
 		rename    bool
 		drops     int // attempts that end before the file is checked again
 		wantAsked int
 		wantName  string
 	}{
-		"replaced":               {replaceFile, false, 0, 1, "big.iso"},
-		"edited":                 {editFile, false, 0, 1, "big.iso"},
-		"replaced, second drop":  {replaceFile, false, 1, 1, "big.iso"},
-		"edited, second drop":    {editFile, false, 1, 1, "big.iso"},
-		"replaced with --rename": {replaceFile, true, 0, 0, "big (1).iso"},
-		"edited with --rename":   {editFile, true, 0, 0, "big (1).iso"},
+		"replaced":               {replaceFile, false, false, 0, 1, "big.iso"},
+		"edited":                 {editFile, false, false, 0, 1, "big.iso"},
+		"replaced while hanging": {replaceFile, true, false, 0, 1, "big.iso"},
+		"edited while hanging":   {editFile, true, false, 0, 1, "big.iso"},
+		"replaced, second drop":  {replaceFile, false, false, 1, 1, "big.iso"},
+		"edited, second drop":    {editFile, false, false, 1, 1, "big.iso"},
+		"replaced with --rename": {replaceFile, false, true, 0, 0, "big (1).iso"},
+		"edited with --rename":   {editFile, false, true, 0, 0, "big (1).iso"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if name == "replaced while hanging" && runtime.GOOS == "windows" {
+				t.Skip("Windows does not replace an open file")
+			}
 			t.Chdir(t.TempDir())
 			asked := answerOverwrite(t, "n")
 			client := renameTestClient(t, defaultHashAlgorithm)
 			client.Options.Rename = tc.rename
 			offerAgain(t, client, 0, offered)
-			disconnect(t, client)
+			if !tc.hanging {
+				disconnect(t, client)
+			}
 			contents := tc.change(t, offered.Name)
+			if tc.hanging {
+				disconnect(t, client)
+			}
 			for attempt := range tc.drops {
 				if err := client.resetForReconnectAttempt(attempt + 1); err != nil {
 					t.Fatal(err)
