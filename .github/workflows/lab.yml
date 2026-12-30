@@ -31,7 +31,7 @@ jobs:
           code=0; go test -v ./... > test.log 2>&1 || code=$?
           echo "RESULT ${{ matrix.code }} ${{ matrix.os }}: passed $(grep -cE '^--- PASS' test.log), failed $(grep -cE '^--- FAIL' test.log), skipped $(grep -cE '^--- SKIP' test.log)"
           grep -E '^ *--- FAIL|^FAIL|^panic' test.log || true
-          grep -E '^--- (PASS|FAIL): Test(ReconnectResumesWithoutAsking|HashMismatchFailsWithoutAsking|OverwriteApprovalSurvivesReconnect|CompletedFileChangedLaterStillAsks)' test.log || true
+          grep -E '^--- (PASS|FAIL): Test(ReconnectResumesWithoutAsking|HashMismatchFailsWithoutAsking|OverwriteApprovalSurvivesReconnect|CompletedFileChangedLaterStillAsks|ReplacedPartialFileIsKeptAfterReconnect|ReplacedFileAfterApprovalIsAskedAbout|SecondDropBeforeOpenStillResumes)' test.log || true
           exit $code
   extra:
     name: ${{ matrix.name }}
@@ -45,10 +45,16 @@ jobs:
             run: go fix ./... && git diff --exit-code && go vet ./src/croc
           - name: race
             run: go test -race ./src/croc
+          - name: race, reconnect tests 20 times
+            run: go test -race ./src/croc -count=20 -run 'ReconnectResumesWithoutAsking|ReplacedPartialFile|SecondDropBeforeOpen'
+          - name: new tests on the previous commit, must fail
+            run: git checkout 1385697 -- src && git checkout HEAD -- src/croc/overwrite_test.go && go test ./src/croc -run 'ReplacedPartialFile|ReplacedFileAfterApproval'
           - name: without tailcat
             run: CGO_ENABLED=0 go test -tags croc_no_tailcat ./src/croc ./src/cli ./src/sshshare ./src/tailcattransport
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
