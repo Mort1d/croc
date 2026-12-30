@@ -1,0 +1,55 @@
+name: lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  tests:
+    name: tests ${{ matrix.code }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+        code: [fix, main]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - if: matrix.code == 'main'
+        run: git checkout 455a4bdd15 -- src
+      - name: go test ./...
+        run: |
+          code=0; go test -v ./... > test.log 2>&1 || code=$?
+          echo "RESULT ${{ matrix.code }} ${{ matrix.os }}: passed $(grep -cE '^--- PASS' test.log), failed $(grep -cE '^--- FAIL' test.log), skipped $(grep -cE '^--- SKIP' test.log)"
+          grep -E '^ *--- FAIL|^FAIL|^panic' test.log || true
+          grep -E '^--- (PASS|FAIL): Test(ReconnectResumesWithoutAsking|HashMismatchFailsWithoutAsking|OverwriteApprovalSurvivesReconnect|CompletedFileChangedLaterStillAsks)' test.log || true
+          exit $code
+  extra:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: go fix
+            run: go fix ./... && git diff --exit-code && go vet ./src/croc
+          - name: race
+            run: go test -race ./src/croc
+          - name: without tailcat
+            run: CGO_ENABLED=0 go test -tags croc_no_tailcat ./src/croc ./src/cli ./src/sshshare ./src/tailcattransport
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: ${{ matrix.run }}
