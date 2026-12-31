@@ -23,8 +23,8 @@ type receiveWrites struct {
 
 func trackReceiveWrites(file *os.File) *receiveWrites {
 	w := &receiveWrites{file: file}
-	w.timer = time.AfterFunc(settleDelay, w.settle)
 	w.settled = w.inspect()
+	w.timer = time.AfterFunc(settleDelay, w.settle)
 	return w
 }
 
