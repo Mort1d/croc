@@ -176,13 +176,15 @@ func (c *Client) finishTransferAttempt(attempt *transferAttemptState) error {
 	attempt.dataMu.Lock()
 	attempt.dataClosed = true
 	attempt.dataMu.Unlock()
-	unfinished := c.openReceiveFile()
+	unfinished := c.detachReceiveFile()
 	c.closeAttempt()
 	c.joinSenderUnit()
 	c.fread = nil
 	attempt.dataWorkers.Wait()
 	if unfinished != nil {
-		c.rememberUnfinishedFile(c.FilesToTransferCurrentNum, unfinished)
+		if err := c.closeReceiveFile(c.FilesToTransferCurrentNum, unfinished); err != nil {
+			log.Tracef("closing current receive file: %v", err)
+		}
 	}
 	c.bundleState().receive.Store(nil)
 	return errors.Join(c.removeBundleStage(), c.removeBundleSpool())
@@ -278,8 +280,10 @@ func (c *Client) acceptBundleManifest(info SenderInfo) error {
 	return nil
 }
 
+// The receiver is not told about --zip and --stdout of the sender, so they must
+// not make the sender refuse a bundle. Archives are left out as TempFile.
 func (c *Client) bundleTransferEligible() bool {
-	return !c.Options.Stdout && !c.Options.SendingText && !c.Options.Ask && !c.Options.ZipFolder && c.Options.HashAlgorithm == defaultHashAlgorithm
+	return (c.Options.IsSender || !c.Options.Stdout) && !c.Options.SendingText && !c.Options.Ask && c.Options.HashAlgorithm == defaultHashAlgorithm
 }
 
 func (c *Client) bundleSessionEligible() bool {
