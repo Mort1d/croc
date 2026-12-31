@@ -5,34 +5,32 @@ on:
 permissions:
   contents: read
 jobs:
-  tailcat:
-    name: tailcat ${{ matrix.code }} windows ${{ matrix.part }}
-    runs-on: windows-2025
-    timeout-minutes: 25
+  mac:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        code: [fix, main]
-        part: [1, 2]
-    defaults:
-      run:
-        shell: bash
+        os: [macos-14, macos-26]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - if: matrix.code == 'main'
+      - name: tests of this change, 20 times
         run: |
-          git fetch -q --depth=1 https://github.com/schollz/croc f61b8ce9a45e06313f1c6c460499761136b77165
-          git rm -rq src && git checkout FETCH_HEAD -- src
-      - run: go test -c -o croc.test.exe ./src/croc
-      - name: repeat under load
+          sw_vers -productVersion; df -T apfs . | tail -1
+          go test ./src/croc -run 'TestReconnect(Preserves|Resumes)|TestReplaced|TestSecondDrop|TestCompletedFileChanged|TestHashMismatchFails|TestOverwriteApproval' -count=1 -v > new.log 2>&1 || true
+          grep -aE '^ *--- (PASS|FAIL|SKIP)|overwrite_test.go:[0-9]+: ' new.log
+          go test ./src/croc -run 'TestReconnect(Preserves|ResumesUntouched)|TestReplaced|TestSecondDrop' -count=20 | tail -3
+      - name: speed
+        if: always()
+        run: go test ./src/croc -run TestZZSpeed -count=1 -v | grep SPEED
+      - name: go test ./...
+        if: always()
         run: |
-          cd src/croc; pids=
-          for n in 1 2 3 4; do
-            ../../croc.test.exe -test.run 'Tailcat.*(MultiStream|Transfer)' -test.count=60 -test.v > ../../r$n.log 2>&1 & pids="$pids $!"
-          done
-          wait $pids || true; cd ../..
-          echo "RESULT ${{ matrix.code }} ${{ matrix.part }}: SAS passed $(cat r?.log | tr '\r' '\n' | grep -ac -- '--- PASS: TestSASTailcatMultiStreamTransfer') failed $(cat r?.log | tr '\r' '\n' | grep -ac -- '--- FAIL: TestSASTailcatMultiStreamTransfer'), all passed $(cat r?.log | tr '\r' '\n' | grep -acE -- '--- PASS: Test') failed $(cat r?.log | tr '\r' '\n' | grep -acE -- '--- FAIL: Test')"
-          for n in 1 2 3 4; do tr '\r' '\n' < r$n.log | grep -aE -B60 -- '--- FAIL: Test' | tail -90 || true; done
+          code=0; go test -v ./... > test.log 2>&1 || code=$?
+          echo "RESULT fix ${{ matrix.os }}: passed $(grep -cE '^--- PASS' test.log), failed $(grep -cE '^--- FAIL' test.log)"
+          grep -aE '^ *--- FAIL|^FAIL|^panic' test.log || true
+          exit $code
