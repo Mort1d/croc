@@ -4,86 +4,35 @@ on:
     branches: ['lab/**']
 permissions:
   contents: read
-env:
-  NEW: TestReconnect|TestReplaced|TestSecondDrop|TestCompletedFileChanged|TestHashMismatchFails|TestOverwriteApproval
 jobs:
-  tests:
-    name: tests ${{ matrix.code }} ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+  tailcat:
+    name: tailcat ${{ matrix.code }} windows ${{ matrix.part }}
+    runs-on: windows-2025
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
-        code: [fix]
+        code: [fix, main]
+        part: [1, 2]
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: go test ./...
+      - if: matrix.code == 'main'
         run: |
-          code=0; go test -v ./... > test.log 2>&1 || code=$?
-          echo "RESULT ${{ matrix.code }} ${{ matrix.os }}: passed $(grep -cE '^--- PASS' test.log), failed $(grep -cE '^--- FAIL' test.log)"
-          grep -aE '^ *--- FAIL|^FAIL|^panic' test.log || true
-          grep -aE "^--- (PASS|FAIL): ($NEW)" test.log || true
-          exit $code
-      - name: speed
-        if: always() && matrix.code == 'fix'
-        run: go test ./src/croc -run TestZZSpeed -count=1 -v | grep SPEED
-      - name: new tests 20 times
-        if: always() && matrix.code == 'fix'
-        run: go test ./src/croc -run 'TestReconnect(Preserves|ResumesUntouched)|TestReplaced|TestSecondDrop' -count=20 | tail -5
-  nfs:
-    name: nfs
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - run: go test -c -o croc.test ./src/croc
-      - run: |
-          sudo apt-get update -q && sudo apt-get install -yq nfs-kernel-server > /dev/null
-          sudo mkdir -p /srv/share /mnt/vol && sudo chmod 777 /srv/share
-          echo '/srv/share 127.0.0.1(rw,sync,no_subtree_check,insecure,no_root_squash,fsid=0)' | sudo tee /etc/exports
-          sudo exportfs -ra && sudo systemctl restart nfs-kernel-server
-          sudo mount -t nfs4 127.0.0.1:/ /mnt/vol && stat -f -c %T /mnt/vol
-      - name: tests on nfs
+          git fetch -q --depth=1 https://github.com/schollz/croc f61b8ce9a45e06313f1c6c460499761136b77165
+          git rm -rq src && git checkout FETCH_HEAD -- src
+      - run: go test -c -o croc.test.exe ./src/croc
+      - name: repeat under load
         run: |
-          cd src/croc
-          TMPDIR=/mnt/vol ../../croc.test -test.run 'TestReconnect(Preserves|Resumes)|TestReplaced|TestSecondDrop|TestHashMismatchFails|TestOverwriteApproval' -test.v > ../../vol.log 2>&1 || true
-          grep -aoE -- '--- (PASS|FAIL|SKIP): .*|overwrite_test.go:[0-9]+: .*|panic.*' ../../vol.log
-      - name: speed on nfs
-        if: always()
-        run: TMPDIR=/mnt/vol ./croc.test -test.run TestZZSpeed -test.v | grep -a "SPEED\|FAIL"
-  extra:
-    name: ${{ matrix.name }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: go fix
-            run: rm src/croc/zz_speed_test.go; go fix ./... && git diff --exit-code -- . ':!src/croc/zz_speed_test.go' && go vet ./src/croc
-          - name: race
-            run: go test -race ./src/croc
-          - name: race, reconnect tests 20 times
-            run: go test -race ./src/croc -count=20 -run 'TestReconnect(Preserves|ResumesUntouched|ResumesWithout)|TestReplaced|TestSecondDrop'
-          - name: without tailcat
-            run: CGO_ENABLED=0 go test -tags croc_no_tailcat ./src/croc ./src/cli ./src/sshshare ./src/tailcattransport
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - run: ${{ matrix.run }}
+          cd src/croc; pids=
+          for n in 1 2 3 4; do
+            ../../croc.test.exe -test.run 'Tailcat.*(MultiStream|Transfer)' -test.count=60 -test.v > ../../r$n.log 2>&1 & pids="$pids $!"
+          done
+          wait $pids || true; cd ../..
+          echo "RESULT ${{ matrix.code }} ${{ matrix.part }}: SAS passed $(cat r?.log | tr '\r' '\n' | grep -ac -- '--- PASS: TestSASTailcatMultiStreamTransfer') failed $(cat r?.log | tr '\r' '\n' | grep -ac -- '--- FAIL: TestSASTailcatMultiStreamTransfer'), all passed $(cat r?.log | tr '\r' '\n' | grep -acE -- '--- PASS: Test') failed $(cat r?.log | tr '\r' '\n' | grep -acE -- '--- FAIL: Test')"
+          for n in 1 2 3 4; do tr '\r' '\n' < r$n.log | grep -aE -B60 -- '--- FAIL: Test' | tail -90 || true; done
