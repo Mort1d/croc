@@ -802,14 +802,7 @@ func (c *Client) closeAttempt() {
 		}
 	}
 	c.closeTailcatBundle()
-	c.receiveMutex.Lock()
-	if c.CurrentFile != nil && !c.CurrentFileIsClosed {
-		if err := c.CurrentFile.Close(); err != nil {
-			log.Tracef("closing current receive file: %v", err)
-		}
-		c.CurrentFileIsClosed = true
-	}
-	c.receiveMutex.Unlock()
+	// finishTransferAttempt closes the receive file after all data workers stop.
 	c.senderDataMu.Lock()
 	sendFile := c.senderDataFile
 	c.senderDataMu.Unlock()
@@ -3739,28 +3732,15 @@ func (c *Client) receiveData(i int, dataConn *comm.Comm, attempt *transferAttemp
 			return
 		}
 		if err := c.ctxErr(); err != nil {
-			c.CurrentFileIsClosed = true
-			file := c.CurrentFile
 			c.receiveMutex.Unlock()
 			log.Tracef("stopping: %v", err)
-			if err := file.Close(); err != nil {
-				log.Tracef("closing %s: %v", file.Name(), err)
-			} else {
-				log.Tracef("Successful closing %s", file.Name())
-			}
-			log.Tracef("sending close-sender")
-			if sendErr := message.Send(c.connection(0), c.Key, message.Message{
-				Type: message.TypeCloseSender,
-			}); sendErr != nil {
-				log.Tracef("sending close-sender: %v", sendErr)
-			}
 			return
 		}
 		receiveFile, writes := c.CurrentFile, c.receiveWrites
 		c.receiveMutex.Unlock()
 
-		// Keep disk I/O outside the client state lock. The file writer serializes
-		// the checks and writes from all relay connections.
+		// Keep disk I/O outside the client state lock. The file writer coordinates
+		// overlapping block ranges across relay connections.
 		_, err = writes.WriteAt(data[8:], positionInt64)
 		if err != nil {
 			attempt.report(err)

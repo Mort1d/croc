@@ -1039,13 +1039,14 @@ func TestReconnectPreservesImmediateEdit(t *testing.T) {
 }
 
 func TestReconnectPreservesEditWithUnchangedTimestamp(t *testing.T) {
-	const chunkSize = 32768
+	const chunkSize = receiveBlockSize
 	for _, test := range []struct {
-		name                    string
-		recover, rename, stdout bool
+		name                             string
+		recover, rename, stdout, aligned bool
 	}{
 		{name: "disconnect"},
 		{name: "next chunk", recover: true},
+		{name: "next full chunk after a full chunk", recover: true, aligned: true},
 		{name: "next chunk with --rename", recover: true, rename: true},
 		{name: "disconnect with --stdout", stdout: true},
 	} {
@@ -1057,8 +1058,14 @@ func TestReconnectPreservesEditWithUnchangedTimestamp(t *testing.T) {
 			client.Options.Stdout = test.stdout
 			asked := answerOverwrite(t, "n")
 			offerAgain(t, client, 0, file)
-			if _, err := client.receiveWrites.WriteAt([]byte("from the sender"), 0); err != nil {
-				t.Fatal(err)
+			first := []byte("from the sender")
+			next := make([]byte, chunkSize)
+			if test.aligned {
+				first = []byte(strings.Repeat("s", chunkSize))
+				next = []byte(strings.Repeat("n", chunkSize))
+			}
+			if n, err := client.receiveWrites.WriteAt(first, 0); err != nil || n != len(first) {
+				t.Fatalf("first chunk wrote %d bytes, want %d, err %v", n, len(first), err)
 			}
 			info, err := os.Stat(file.Name)
 			if err != nil {
@@ -1088,7 +1095,7 @@ func TestReconnectPreservesEditWithUnchangedTimestamp(t *testing.T) {
 			}
 			var chunkErr, laterErr error
 			if test.recover {
-				_, chunkErr = client.receiveWrites.WriteAt(make([]byte, chunkSize), chunkSize)
+				_, chunkErr = client.receiveWrites.WriteAt(next, chunkSize)
 				_, laterErr = client.receiveWrites.WriteAt([]byte("another chunk"), 0)
 			}
 			if test.stdout {
@@ -1117,6 +1124,88 @@ func TestReconnectPreservesEditWithUnchangedTimestamp(t *testing.T) {
 				t.Fatalf("receiving %q, asked %d times, want %q and %d", got, *asked, wantName, wantAsked)
 			}
 		})
+	}
+}
+
+func TestReviewCanceledStdout(t *testing.T) {
+	t.Chdir(t.TempDir())
+	file := FileInfo{Name: "data", FolderRemote: ".", Size: 65536, Mode: 0o644}
+	c := renameTestClient(t, defaultHashAlgorithm)
+	c.stop = newStop(t.Context())
+	c.Options.Stdout = true
+	c.Options.Rename = false
+	offerAgain(t, c, 0, file)
+	writeReceiveChunk(t, c, 0)
+	before, err := os.Stat("data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("e", 65536)
+	if err := os.WriteFile("data", []byte(want), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes("data", before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat("data")
+	if err != nil || !os.SameFile(before, after) || !sameVersion(before, after) {
+		t.Fatal("metadata changed")
+	}
+	c.stop.Cancel()
+	disconnect(t, c)
+	if err := c.cleanupStdoutFiles(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile("data")
+	if err != nil || string(got) != want {
+		t.Fatalf("edit lost, read %d bytes, err %v", len(got), err)
+	}
+}
+
+func TestStdoutKeepsStageOnVerificationReadError(t *testing.T) {
+	t.Chdir(t.TempDir())
+	file := FileInfo{Name: "data", FolderRemote: ".", Size: 2 * receiveBlockSize, Mode: 0o644}
+	client := renameTestClient(t, defaultHashAlgorithm)
+	client.Options.Stdout = true
+	client.Options.Rename = false
+	offerAgain(t, client, 0, file)
+	writeReceiveChunk(t, client, 0)
+	want, err := os.ReadFile(file.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := client.CurrentFile.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Give verification a handle that can stat the same file but cannot read it.
+	writeOnly, err := os.OpenFile(file.Name, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readWrite := client.CurrentFile
+	client.CurrentFile = writeOnly
+	client.receiveWrites.file = writeOnly
+	if err := readWrite.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(file.Name, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.receiveWrites.checkVersion(); err != nil {
+		t.Fatalf("verification would fail before reading: %v", err)
+	}
+	if _, err := writeOnly.ReadAt(make([]byte, 1), 0); err == nil {
+		t.Fatal("read from a write-only handle succeeded")
+	}
+
+	disconnect(t, client)
+	if err := client.cleanupStdoutFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(file.Name); err != nil || string(got) != string(want) {
+		t.Fatalf("staging file changed after verification failed: read %d bytes, err %v", len(got), err)
 	}
 }
 

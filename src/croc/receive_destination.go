@@ -96,23 +96,24 @@ func (c *Client) detachReceiveFile() *receiveWrites {
 func (c *Client) closeReceiveFile(index int, writes *receiveWrites, interrupted bool) error {
 	file := &c.FilesToTransfer[index]
 	file.replaceable = nil
+	name := path.Join(file.FolderRemote, file.Name)
+	_, staged := c.stdoutStages[name]
+	// Require the close checks before allowing stdout cleanup to remove the file.
+	delete(c.stdoutStages, name)
 	left, contents, err := writes.close(c.clientContext(), interrupted && c.Options.Stdout)
-	if err != nil {
+	if err != nil || left == nil {
 		return err
-	}
-	if left == nil {
-		if errors.Is(writes.writeErr, errReceiveDestinationChanged) {
-			delete(c.stdoutStages, path.Join(file.FolderRemote, file.Name))
-		}
-		return nil
 	}
 	root, err := c.receiveFilesystem()
 	if err != nil {
 		return err
 	}
-	current, err := root.Lstat(path.Join(file.FolderRemote, file.Name))
+	current, err := root.Lstat(name)
 	if err == nil && os.SameFile(left, current) && current.Size() == file.Size {
 		file.replaceable = &receiveFileVersion{info: current, contents: contents}
+		if staged {
+			c.stdoutStages[name] = current
+		}
 	}
 	return nil
 }

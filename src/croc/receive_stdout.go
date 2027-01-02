@@ -46,8 +46,7 @@ func (c *Client) finishReceiveFile(file *os.File) error {
 	dest := &c.FilesToTransfer[index]
 	if c.Options.Stdout && !dest.completedBefore {
 		if _, err := io.CopyN(os.Stdout, io.NewSectionReader(file, 0, dest.Size), dest.Size); err != nil {
-			_ = file.Close()
-			return fmt.Errorf("write to stdout: %w", err)
+			return errors.Join(fmt.Errorf("write to stdout: %w", err), c.closeReceiveFile(index, c.receiveWrites, true))
 		}
 		dest.printed = true
 	}
